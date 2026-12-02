@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>倉庫番 ソコバン</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;700&display=swap" rel="stylesheet">
+<style>
+  body { font-family: 'Noto Sans JP', sans-serif; }
+  canvas { image-rendering: pixelated; }
+  .btn-move { user-select: none; }
+</style>
+</head>
+<body class="bg-gray-900 text-white min-h-screen flex flex-col items-center py-8 px-4">
+<h1 class="text-3xl font-bold mb-2 text-yellow-400">倉庫番 ソコバン</h1>
+
+<!-- レベル選択 -->
+<div class="flex gap-2 mb-4 flex-wrap justify-center">
+  <span class="text-gray-400 self-center text-sm">レベル:</span>
+  <div id="levelBtns" class="flex gap-2 flex-wrap justify-center"></div>
+</div>
+
+<div class="flex gap-6 flex-wrap justify-center">
+  <!-- ゲームキャンバス -->
+  <div class="flex flex-col items-center gap-3">
+    <canvas id="gameCanvas" width="420" height="420" aria-label="倉庫番ゲームフィールド" class="border-2 border-gray-700 rounded-lg"></canvas>
+    <div id="gameMessage" class="text-xl font-bold h-8 text-center"></div>
+
+    <!-- モバイル操作 -->
+    <div class="grid grid-cols-3 gap-2 mt-2">
+      <div></div>
+      <button class="btn-move bg-gray-700 hover:bg-gray-600 rounded p-3 text-xl" data-dir="up" aria-label="上に移動">↑</button>
+      <div></div>
+      <button class="btn-move bg-gray-700 hover:bg-gray-600 rounded p-3 text-xl" data-dir="left" aria-label="左に移動">←</button>
+      <button class="btn-move bg-gray-700 hover:bg-gray-600 rounded p-3 text-xl" data-dir="down" aria-label="下に移動">↓</button>
+      <button class="btn-move bg-gray-700 hover:bg-gray-600 rounded p-3 text-xl" data-dir="right" aria-label="右に移動">→</button>
+    </div>
+  </div>
+
+  <!-- サイドパネル -->
+  <div class="bg-gray-800 rounded-xl p-5 flex flex-col gap-3 w-52">
+    <div class="text-center">
+      <div class="text-gray-400 text-xs">移動手数</div>
+      <div id="moveCount" class="text-3xl font-bold text-yellow-400">0</div>
+    </div>
+    <div class="text-center">
+      <div class="text-gray-400 text-xs">残り箱</div>
+      <div id="boxCount" class="text-2xl font-bold text-blue-400">0</div>
+    </div>
+    <div class="text-center text-xs text-gray-400" id="bestMoves"></div>
+    <button id="undoBtn" class="bg-orange-600 hover:bg-orange-500 text-white font-bold py-2 rounded transition text-sm" aria-label="一手戻す（Ctrl+Z）">↩ Undo (Ctrl+Z)</button>
+    <button id="restartBtn" class="bg-gray-600 hover:bg-gray-500 text-white font-bold py-2 rounded transition text-sm" aria-label="リスタート">↺ リスタート</button>
+    <div class="border-t border-gray-600 pt-2 text-xs text-gray-400 space-y-1">
+      <div>矢印キー: 移動</div>
+      <div>Ctrl+Z: Undo</div>
+      <div>R: リスタート</div>
+    </div>
+    <div class="border-t border-gray-600 pt-2 text-xs text-gray-500">
+      <div>■ 壁　□ 床</div>
+      <div>🎯 ゴール　📦 箱</div>
+      <div>✅ 箱+ゴール　🧑 プレイヤー</div>
+    </div>
+  </div>
+</div>
+
+<script>
+// タイルタイプ
+const WALL = '#', FLOOR = ' ', GOAL = '.', BOX = '$', BOX_ON_GOAL = '*', PLAYER = '@', PLAYER_ON_GOAL = '+';
+
+const LEVELS = [
+  {
+    name: '1',
+    map: [
+      '#####',
+      '#@$.#',
+      '#####',
+    ]
+  },
+  {
+    name: '2',
+    map: [
+      '#######',
+      '#.@ # #',
+      '#$  $ #',
+      '###.  #',
+      '  #####',
+    ]
+  },
+  {
+    name: '3',
+    map: [
+      ' #####',
+      ' #   #',
+      ' #$  #',
+      '## $ ##',
+      '#. .@##',
+      '#   ###',
+      '#####  ',
+    ]
+  },
+  {
+    name: '4',
+    map: [
+      '########',
+      '#      #',
+      '# .**. #',
+      '# $  $ #',
+      '#  @@  #',
+      '########',
+    ]
+  },
+  {
+    name: '5',
+    map: [
+      ' #### ',
+      '##  ##',
+      '#.$$@#',
+      '## ..#',
+      ' #$###',
+      ' # #  ',
+      ' ###  ',
+    ]
+  }
+];
+
+// レベル4の@@を@+空白に修正
+LEVELS[3].map[4] = '#  @   #';
+
+const CELL = 56;
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+
+let currentLevel = 0;
+let grid = [];
+let playerPos = {x:0,y:0};
+let moveCount = 0;
+let history = [];
+let bestMoves = JSON.parse(localStorage.getItem('sokoban_best') || '{}');
+
+const COLORS = {
+  '#': '#374151',
+  ' ': '#1f2937',
+  '.': '#1f2937',
+  '$': '#92400e',
+  '*': '#d97706',
+  '@': '#3b82f6',
+  '+': '#3b82f6',
+  GOAL_MARK: '#6b7280',
+  GRID_LINE: '#111827',
+  WIN_BOX: '#10b981',
+};
+
+function parseLevel(levelIdx) {
+  const raw = LEVELS[levelIdx].map;
+  const rows = raw.length;
+  const cols = Math.max(...raw.map(r => r.length));
+  grid = [];
+  for (let y = 0; y < rows; y++) {
+    grid[y] = [];
+    for (let x = 0; x < cols; x++) {
+      const ch = raw[y][x] || ' ';
+      grid[y][x] = ch;
+      if (ch === PLAYER || ch === PLAYER_ON_GOAL) {
+        playerPos = {x, y};
+      }
+    }
+  }
+  moveCount = 0;
+  history = [];
+}
+
+function getRows() { return grid.length; }
+function getCols() { return grid[0] ? grid[0].length : 0; }
+
+function drawGame() {
+  const rows = getRows(), cols = getCols();
+  const offsetX = Math.floor((canvas.width - cols * CELL) / 2);
+  const offsetY = Math.floor((canvas.height - rows * CELL) / 2);
+
+  ctx.fillStyle = '#111827';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  for (let y = 0; y < rows; y++) {
+    for (let x = 0; x < cols; x++) {
+      const ch = grid[y][x];
+      const px = offsetX + x * CELL, py = offsetY + y * CELL;
+
+      // 床・壁
+      if (ch === WALL) {
+        ctx.fillStyle = COLORS['#'];
+        ctx.fillRect(px, py, CELL, CELL);
+        ctx.fillStyle = '#4b5563';
+        ctx.fillRect(px+2, py+2, CELL-4, CELL-4);
+      } else if (ch !== ' ' && ch !== undefined || ch === ' ') {
+        ctx.fillStyle = '#1f2937';
+        ctx.fillRect(px, py, CELL, CELL);
+      }
+
+      // ゴールマーク
+      if (ch === GOAL || ch === BOX_ON_GOAL || ch === PLAYER_ON_GOAL) {
+        ctx.strokeStyle = '#6b7280';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(px + CELL/2, py + CELL/2, CELL/4, 0, Math.PI*2);
+        ctx.stroke();
+      }
+
+      // 箱
+      if (ch === BOX || ch === BOX_ON_GOAL) {
+        const col = ch === BOX_ON_GOAL ? COLORS[BOX_ON_GOAL] : COLORS['$'];
+        ctx.fillStyle = col;
+        ctx.fillRect(px+6, py+6, CELL-12, CELL-12);
+        ctx.fillStyle = ch === BOX_ON_GOAL ? '#fbbf24' : '#b45309';
+        ctx.fillRect(px+8, py+8, CELL-16, CELL-16);
+        ctx.fillStyle = '#fff';
+        ctx.font = `${CELL-20}px sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(ch === BOX_ON_GOAL ? '✓' : '□', px+CELL/2, py+CELL/2+2);
+      }
+
+      // プレイヤー
+      if (ch === PLAYER || ch === PLAYER_ON_GOAL) {
+        ctx.fillStyle = COLORS['@'];
+        ctx.beginPath();
+        ctx.arc(px+CELL/2, py+CELL/2, CELL/2-6, 0, Math.PI*2);
+        ctx.fill();
+        ctx.fillStyle = '#fff';
+        ctx.font = `${CELL-16}px sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('🧑', px+CELL/2, py+CELL/2+2);
+      }
+    }
+  }
+
+  // HUD
+  document.getElementById('moveCount').textContent = moveCount;
+  const remaining = countBoxesLeft();
+  document.getElementById('boxCount').textContent = remaining;
+  const best = bestMoves[currentLevel];
+  document.getElementById('bestMoves').textContent = best ? 'ベスト: ' + best + '手' : '';
+}
+
+function countBoxesLeft() {
+  let count = 0;
+  for (let y = 0; y < getRows(); y++)
+    for (let x = 0; x < getCols(); x++)
+      if (grid[y][x] === BOX) count++;
+  return count;
+}
+
+function checkWin() {
+  for (let y = 0; y < getRows(); y++)
+    for (let x = 0; x < getCols(); x++)
+      if (grid[y][x] === BOX) return false;
+  return true;
+}
+
+function move(dx, dy) {
+  const nx = playerPos.x + dx, ny = playerPos.y + dy;
+  if (ny < 0 || ny >= getRows() || nx < 0 || nx >= getCols()) return;
+  const dest = grid[ny][nx];
+  if (dest === WALL || dest === undefined) return;
+
+  // 箱を押す
+  if (dest === BOX || dest === BOX_ON_GOAL) {
+    const bx = nx + dx, by = ny + dy;
+    if (by < 0 || by >= getRows() || bx < 0 || bx >= getCols()) return;
+    const behindBox = grid[by][bx];
+    if (behindBox === WALL || behindBox === BOX || behindBox === BOX_ON_GOAL || behindBox === undefined) return;
+
+    // スナップショット保存
+    history.push({grid: grid.map(r => [...r]), playerPos: {...playerPos}});
+
+    // 箱を移動
+    grid[by][bx] = (behindBox === GOAL) ? BOX_ON_GOAL : BOX;
+    grid[ny][nx] = (dest === BOX_ON_GOAL) ? PLAYER_ON_GOAL : PLAYER;
+  } else {
+    history.push({grid: grid.map(r => [...r]), playerPos: {...playerPos}});
+    grid[ny][nx] = (dest === GOAL) ? PLAYER_ON_GOAL : PLAYER;
+  }
+
+  // プレイヤーの元いたマス
+  grid[playerPos.y][playerPos.x] = (grid[playerPos.y][playerPos.x] === PLAYER_ON_GOAL) ? GOAL : FLOOR;
+  playerPos = {x: nx, y: ny};
+  moveCount++;
+
+  drawGame();
+
+  if (checkWin()) {
+    setTimeout(() => {
+      document.getElementById('gameMessage').textContent = '🎉 クリア！ ' + moveCount + '手';
+      document.getElementById('gameMessage').className = 'text-xl font-bold h-8 text-green-400';
+      if (!bestMoves[currentLevel] || moveCount < bestMoves[currentLevel]) {
+        bestMoves[currentLevel] = moveCount;
+        localStorage.setItem('sokoban_best', JSON.stringify(bestMoves));
+        drawGame();
+      }
+    }, 50);
+  }
+}
+
+function undo() {
+  if (history.length === 0) return;
+  const snap = history.pop();
+  grid = snap.grid;
+  playerPos = snap.playerPos;
+  moveCount = Math.max(0, moveCount - 1);
+  document.getElementById('gameMessage').textContent = '';
+  drawGame();
+}
+
+function loadLevel(idx) {
+  currentLevel = idx;
+  parseLevel(idx);
+  document.getElementById('gameMessage').textContent = '';
+  document.getElementById('gameMessage').className = 'text-xl font-bold h-8 text-center';
+  document.querySelectorAll('#levelBtns button').forEach((b, i) => {
+    b.className = 'px-3 py-1 rounded text-sm font-bold transition ' + (i === idx ? 'bg-yellow-500 text-black' : 'bg-gray-700 hover:bg-gray-600 text-white');
+  });
+  drawGame();
+}
+
+// レベルボタン生成
+const levelBtns = document.getElementById('levelBtns');
+LEVELS.forEach((lv, i) => {
+  const btn = document.createElement('button');
+  btn.textContent = 'Lv.' + lv.name;
+  btn.className = 'px-3 py-1 rounded text-sm font-bold transition bg-gray-700 hover:bg-gray-600 text-white';
+  btn.setAttribute('aria-label', 'レベル ' + lv.name);
+  btn.addEventListener('click', () => loadLevel(i));
+  levelBtns.appendChild(btn);
+});
+
+document.addEventListener('keydown', e => {
+  if (e.key === 'ArrowUp') { e.preventDefault(); move(0,-1); }
+  else if (e.key === 'ArrowDown') { e.preventDefault(); move(0,1); }
+  else if (e.key === 'ArrowLeft') { e.preventDefault(); move(-1,0); }
+  else if (e.key === 'ArrowRight') { e.preventDefault(); move(1,0); }
+  else if ((e.ctrlKey || e.metaKey) && e.key === 'z') { e.preventDefault(); undo(); }
+  else if (e.key === 'r' || e.key === 'R') { loadLevel(currentLevel); }
+});
+
+document.querySelectorAll('.btn-move').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const dir = btn.dataset.dir;
+    if (dir === 'up') move(0,-1);
+    else if (dir === 'down') move(0,1);
+    else if (dir === 'left') move(-1,0);
+    else if (dir === 'right') move(1,0);
+  });
+});
+
+document.getElementById('undoBtn').addEventListener('click', undo);
+document.getElementById('restartBtn').addEventListener('click', () => loadLevel(currentLevel));
+
+loadLevel(0);
+</script>
+</body>
+</html>
